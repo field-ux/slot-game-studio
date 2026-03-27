@@ -1,8 +1,6 @@
 import { CryptoRNG, RNGProvider, auditHash } from '../rng/index';
 import { MathConfig, MathEngine, WinEntry, ScatterWin } from '../math/index';
 
-export { WinEntry, ScatterWin } from '../math/index';
-
 /** Lifecycle phases of a single spin. */
 export type GamePhase = 'idle' | 'spinning' | 'evaluating' | 'presenting';
 
