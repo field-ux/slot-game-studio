@@ -1,18 +1,25 @@
 // Individual reel — scrolling symbol strip with spin/stop animation
 // Uses PixiJS Container + mask to clip visible rows
+// Includes 3D cylinder perspective and motion blur during spin
 
 import * as PIXI from 'pixi.js';
+import { MotionBlurFilter } from 'pixi-filters';
 import {
   SYMBOL_WIDTH, SYMBOL_HEIGHT, SYMBOL_STRIDE, VISIBLE_ROWS,
   SPIN_SPEED_MAX, SPIN_ACCEL_FRAMES, SPIN_MIN_DURATION,
   BOUNCE_OVERSHOOT, BOUNCE_FRAMES, REEL_INNER_PAD,
   ANTICIPATION_SLOW_FRAMES, ANTICIPATION_HOLD_FRAMES, ANTICIPATION_SPEED,
+  visualQuality,
 } from '../config';
 import type { AssetLoader } from '../assets/AssetLoader';
 
 // Number of extra symbol slots rendered above/below the visible window
 const BUFFER_SLOTS = 2;
 const TOTAL_SLOTS  = VISIBLE_ROWS + BUFFER_SLOTS * 2;
+
+// Cylinder perspective scales for visible rows (top, middle, bottom)
+const CYLINDER_SCALES = [0.82, 1.0, 0.82];
+const CYLINDER_BRIGHTNESS = [0.75, 1.0, 0.75];
 
 type ReelPhase = 'idle' | 'accel' | 'spin' | 'anticipate' | 'decel' | 'bounce' | 'done';
 
@@ -44,14 +51,22 @@ export class Reel {
   private shouldAnticipate = false;
   private anticipateFrames = 0;
 
+  /** Motion blur filter applied during spin */
+  private motionBlur: MotionBlurFilter | null = null;
+
+  /** Reel index (0-4) for alternating skew direction */
+  readonly reelIndex: number;
+
   onStopped: (() => void) | null = null;
 
   constructor(
     strip: number[],
     private readonly assets: AssetLoader,
     x: number,
+    reelIndex = 0,
   ) {
     this.strip = strip;
+    this.reelIndex = reelIndex;
     this.container = new PIXI.Container();
     this.container.x = x;
 
@@ -77,6 +92,18 @@ export class Reel {
     }
 
     this.container.addChild(this.symbolContainer);
+
+    // Motion blur — only in high quality mode
+    if (visualQuality === 'high') {
+      this.motionBlur = new MotionBlurFilter([0, 0], 5);
+      this.motionBlur.enabled = false;
+      this.symbolContainer.filters = [this.motionBlur];
+    }
+
+    // Apply alternating skew for subtle 3D angle
+    const skewDir = reelIndex % 2 === 0 ? 1 : -1;
+    this.container.skew.x = 0.018 * skewDir;
+
     this.updateSprites();
   }
 
@@ -106,6 +133,11 @@ export class Reel {
     this.pendingStop      = null;
     this.shouldAnticipate = false;
     this.anticipateFrames = 0;
+
+    // Enable motion blur during spin
+    if (this.motionBlur) {
+      this.motionBlur.enabled = true;
+    }
   }
 
   /** Provide the target stop position (strip index). Reel will decelerate to it. */
@@ -183,6 +215,8 @@ export class Reel {
           this.frameCount = 0;
           this.bounceStart = this.targetOffset;
           this.bounceDir   = 1;
+          // Disable motion blur when approaching stop
+          if (this.motionBlur) this.motionBlur.enabled = false;
         } else {
           const eased = remaining * 0.18;
           this.velocity   = Math.max(1, eased);
@@ -208,6 +242,13 @@ export class Reel {
         }
         break;
       }
+    }
+
+    // Update motion blur velocity vector (points downward during spin)
+    if (this.motionBlur && this.motionBlur.enabled) {
+      const blurStrength = Math.min(this.velocity / SPIN_SPEED_MAX, 1) * 18;
+      this.motionBlur.velocity.x = 0;
+      this.motionBlur.velocity.y = blurStrength;
     }
 
     if (this.phase === 'accel' || this.phase === 'spin') {
@@ -240,6 +281,7 @@ export class Reel {
   private updateSprites(): void {
     const stripLen  = this.strip.length;
     const strideLen = SYMBOL_STRIDE;
+    const isAtRest = this.phase === 'idle' || this.phase === 'done';
 
     // Which strip slot is at the top of the visible window
     const topPixel   = this.scrollOffset - BUFFER_SLOTS * strideLen;
@@ -257,6 +299,16 @@ export class Reel {
       sprite.y        = i * strideLen - baseOffset;
       sprite.width    = SYMBOL_WIDTH;
       sprite.height   = SYMBOL_HEIGHT;
+
+      // Apply cylinder perspective for visible rows when at rest or bouncing
+      const visibleRow = i - BUFFER_SLOTS;
+      if (visibleRow >= 0 && visibleRow < VISIBLE_ROWS && (isAtRest || this.phase === 'bounce')) {
+        const scaleY = CYLINDER_SCALES[visibleRow] ?? 1.0;
+        sprite.scale.y = scaleY * (SYMBOL_HEIGHT / texture.height || 1);
+        sprite.alpha = CYLINDER_BRIGHTNESS[visibleRow] ?? 1.0;
+      } else {
+        sprite.alpha = 1;
+      }
     }
   }
 

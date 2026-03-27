@@ -162,3 +162,7 @@ export const BONUS_TRANSITION_FRAMES  = 35;  // scale-in animation for free spin
 
 // Free spins counter bounce
 export const FS_COUNTER_BOUNCE_FRAMES = 14;  // bounce duration when counter updates
+
+// Visual quality — "high" enables bloom + motion blur; "low" skips them
+export let visualQuality: 'high' | 'low' = 'high';
+export function setVisualQuality(q: 'high' | 'low'): void { visualQuality = q; }
