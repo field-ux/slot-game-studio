@@ -82,6 +82,15 @@ export class GameUI {
   // Free spins overlay
   private freeSpinsOverlay!:   PIXI.Container;
   private freeSpinsCountText!: PIXI.Text;
+  private freeSpinsPanel!:     PIXI.Graphics;
+  private freeSpinsParticleGfx!: PIXI.Graphics;
+  private freeSpinsScanLine!:  PIXI.Graphics;
+
+  // Free spins entry animation state
+  private fsParticles: { x: number; y: number; vx: number; vy: number; life: number; maxLife: number; color: number; size: number }[] = [];
+  private fsScanLineFrame = 0;
+  private fsScanLineActive = false;
+  private fsGlowPulseActive = false;
 
   // Overlay screens
   readonly paytableScreen: PaytableScreen;
@@ -429,15 +438,19 @@ export class GameUI {
     bd.endFill();
     this.freeSpinsOverlay.addChild(bd);
 
-    // Panel
+    // Particle layer (behind panel)
+    this.freeSpinsParticleGfx = new PIXI.Graphics();
+    this.freeSpinsOverlay.addChild(this.freeSpinsParticleGfx);
+
+    // Panel (stored as field for glow pulse)
     const panelW = GAME_WIDTH - 60;
     const panelH = 220;
-    const panel = new PIXI.Graphics();
-    panel.beginFill(0x001a00, 0.95);
-    panel.lineStyle(3, 0x00ff66, 1);
-    panel.drawRoundedRect(-panelW / 2, -panelH / 2, panelW, panelH, 20);
-    panel.endFill();
-    this.freeSpinsOverlay.addChild(panel);
+    this.freeSpinsPanel = new PIXI.Graphics();
+    this.freeSpinsPanel.beginFill(0x001a00, 0.95);
+    this.freeSpinsPanel.lineStyle(3, 0x00ff66, 1);
+    this.freeSpinsPanel.drawRoundedRect(-panelW / 2, -panelH / 2, panelW, panelH, 20);
+    this.freeSpinsPanel.endFill();
+    this.freeSpinsOverlay.addChild(this.freeSpinsPanel);
 
     const titleTxt = new PIXI.Text('🎉 RODADAS GRÁTIS! 🎉', {
       fontFamily: 'Arial', fontSize: 32, fill: 0xffd700, fontWeight: 'bold',
@@ -468,6 +481,10 @@ export class GameUI {
     tapTxt.y = 62;
     this.freeSpinsOverlay.addChild(tapTxt);
 
+    // Scan-line overlay (on top of text)
+    this.freeSpinsScanLine = new PIXI.Graphics();
+    this.freeSpinsOverlay.addChild(this.freeSpinsScanLine);
+
     this.freeSpinsOverlay.interactive = true;
     this.freeSpinsOverlay.on('pointerdown', () => this.hideFreeSpinsOverlay());
     this.container.addChild(this.freeSpinsOverlay);
@@ -494,6 +511,62 @@ export class GameUI {
       this.freeSpinsOverlay.scale.set(0.25 + eased * 0.75);
       this.freeSpinsOverlay.alpha = Math.min(1, progress * 2);
       if (progress >= 1) this.overlayAnimating = false;
+    }
+
+    // Free spins entry particles
+    if (this.freeSpinsOverlay.visible && this.fsParticles.length > 0) {
+      const pg = this.freeSpinsParticleGfx;
+      pg.clear();
+      this.fsParticles = this.fsParticles.filter((p) => p.life < p.maxLife);
+      for (const p of this.fsParticles) {
+        p.life++;
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vy += 0.08;
+        const alpha = (1 - p.life / p.maxLife) * 0.85;
+        pg.beginFill(p.color, alpha);
+        pg.drawCircle(p.x, p.y, p.size * (1 - p.life / p.maxLife * 0.5));
+        pg.endFill();
+      }
+    }
+
+    // Free spins scan-line sweep across overlay text
+    if (this.freeSpinsOverlay.visible && this.fsScanLineActive) {
+      const sg = this.freeSpinsScanLine;
+      sg.clear();
+      this.fsScanLineFrame++;
+      const sweepDuration = 25;
+      if (this.fsScanLineFrame <= sweepDuration) {
+        const t = this.fsScanLineFrame / sweepDuration;
+        const panelW = GAME_WIDTH - 60;
+        const lineX = -panelW / 2 + t * panelW;
+        const alpha = 0.7 * (1 - Math.abs(t - 0.5) * 2); // brightest at center
+        sg.beginFill(0xffffff, alpha);
+        sg.drawRect(lineX, -100, 3, 200);
+        sg.endFill();
+        // Wider soft glow behind
+        sg.beginFill(0x00ff66, alpha * 0.3);
+        sg.drawRect(lineX - 8, -100, 19, 200);
+        sg.endFill();
+      } else {
+        this.fsScanLineActive = false;
+      }
+    }
+
+    // Free spins panel background glow pulse (continuous while overlay visible)
+    if (this.freeSpinsOverlay.visible && this.fsGlowPulseActive) {
+      const glowPulse = (Math.sin(this.frame * 0.06) + 1) / 2;
+      const panelW = GAME_WIDTH - 60;
+      const panelH = 220;
+      this.freeSpinsPanel.clear();
+      this.freeSpinsPanel.beginFill(0x001a00, 0.95);
+      this.freeSpinsPanel.lineStyle(3 + glowPulse * 2, 0x00ff66, 0.7 + glowPulse * 0.3);
+      this.freeSpinsPanel.drawRoundedRect(-panelW / 2, -panelH / 2, panelW, panelH, 20);
+      this.freeSpinsPanel.endFill();
+      // Subtle inner glow fill
+      this.freeSpinsPanel.beginFill(0x00ff66, glowPulse * 0.05);
+      this.freeSpinsPanel.drawRoundedRect(-panelW / 2 + 4, -panelH / 2 + 4, panelW - 8, panelH - 8, 16);
+      this.freeSpinsPanel.endFill();
     }
 
     // Spin text bounce
@@ -572,11 +645,36 @@ export class GameUI {
     this.freeSpinsOverlay.alpha   = 0;
     this.overlayAnimating  = true;
     this.overlayAnimFrame  = 0;
+
+    // Spawn 50 neon particles from center for entry burst
+    const neonColors = [0xffd700, 0xff00aa, 0x00aaff, 0x00ffcc];
+    this.fsParticles = [];
+    for (let i = 0; i < 50; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 2 + Math.random() * 5;
+      this.fsParticles.push({
+        x: 0, y: 0,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        life: 0,
+        maxLife: 40 + Math.floor(Math.random() * 30),
+        color: neonColors[Math.floor(Math.random() * neonColors.length)],
+        size: 3 + Math.random() * 4,
+      });
+    }
+
+    // Activate scan-line and glow pulse
+    this.fsScanLineFrame = 0;
+    this.fsScanLineActive = true;
+    this.fsGlowPulseActive = true;
   }
 
   hideFreeSpinsOverlay(): void {
     this.freeSpinsOverlay.visible = false;
     this.overlayAnimating = false;
+    this.fsParticles = [];
+    this.fsScanLineActive = false;
+    this.fsGlowPulseActive = false;
   }
 
   /** Show tiered win notification banner. Pass the current bet so tiers are relative. */
