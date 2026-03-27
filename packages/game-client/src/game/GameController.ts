@@ -1,0 +1,255 @@
+// GameController — orchestrates API, renderer, audio, and state machine
+// Single source of truth for game flow
+
+import { GameStateMachine } from './GameState';
+import type { GameRenderer } from '../renderer/GameRenderer';
+import type { SoundManager } from '../audio/SoundManager';
+import { GameAPI }           from '../api/GameAPI';
+import {
+  BET_OPTIONS, DEFAULT_BET_INDEX,
+  FREE_SPINS_COUNT, FREE_SPINS_MULTIPLIER, FREE_SPINS_TRIGGER_COUNT,
+  SCATTER_ID, SCATTER_PAYS,
+} from '../config';
+import type { SpinResult } from '../types';
+
+export class GameController {
+  private readonly fsm    = new GameStateMachine();
+  private readonly api    = new GameAPI();
+
+  private betIndex  = DEFAULT_BET_INDEX;
+  private balance   = 1000.00;
+  private lastWin   = 0;
+
+  private freeSpinsRemaining = 0;
+  private freeSpinsTotal     = 0;
+
+  constructor(
+    private readonly renderer: GameRenderer,
+    private readonly sound: SoundManager,
+  ) {
+    this.bindUICallbacks();
+    this.fsm.onChange((state) => this.onStateChange(state));
+  }
+
+  private bindUICallbacks(): void {
+    const { ui } = this.renderer;
+    ui.setBalance(this.balance);
+    ui.setBet(this.currentBet);
+    ui.setWin(0);
+  }
+
+  get currentBet(): number {
+    return BET_OPTIONS[this.betIndex];
+  }
+
+  async init(): Promise<void> {
+    // Fetch real balance from server (falls back to demo if not wired)
+    try {
+      const resp = await this.api.getBalance();
+      this.balance = resp.balance;
+      this.renderer.ui.setBalance(this.balance);
+    } catch {
+      // Use demo balance
+    }
+  }
+
+  // ---- UI callbacks (wired from GameRenderer) ----
+
+  handleSpin(): void {
+    if (!this.fsm.canTransition('SPINNING')) return;
+    if (this.balance < this.currentBet && this.freeSpinsRemaining === 0) {
+      this.renderer.ui.setSpinText('SEM SALDO');
+      setTimeout(() => this.renderer.ui.setSpinText('GIRAR'), 1500);
+      return;
+    }
+    this.startSpin();
+  }
+
+  handleBetUp(): void {
+    if (!this.fsm.is('IDLE')) return;
+    this.betIndex = Math.min(BET_OPTIONS.length - 1, this.betIndex + 1);
+    this.renderer.ui.setBet(this.currentBet);
+  }
+
+  handleBetDown(): void {
+    if (!this.fsm.is('IDLE')) return;
+    this.betIndex = Math.max(0, this.betIndex - 1);
+    this.renderer.ui.setBet(this.currentBet);
+  }
+
+  handleToggleMute(): void {
+    this.sound.muted = !this.sound.muted;
+  }
+
+  // ---- Core game flow ----
+
+  private async startSpin(): Promise<void> {
+    const isFreeSpins = this.freeSpinsRemaining > 0;
+    const bet         = isFreeSpins ? this.currentBet : this.currentBet;
+
+    if (!isFreeSpins) {
+      this.balance -= bet;
+    }
+
+    this.lastWin = 0;
+    this.renderer.ui.setBalance(this.balance);
+    this.renderer.ui.setWin(0);
+    this.renderer.ui.setSpinEnabled(false);
+
+    this.fsm.transition('SPINNING');
+
+    // Start reel animation
+    this.renderer.reelContainer.startSpin();
+    this.sound.startReelSpin();
+
+    // Request spin from server
+    let result: SpinResult;
+    try {
+      result = await this.api.spin({ betAmount: bet });
+    } catch (err) {
+      this.onSpinError(err);
+      return;
+    }
+
+    // Apply free spins multiplier
+    if (isFreeSpins && result.totalPayout > 0) {
+      result = {
+        ...result,
+        totalPayout: result.totalPayout * FREE_SPINS_MULTIPLIER,
+        wins: result.wins.map((w) => ({ ...w, payout: w.payout * FREE_SPINS_MULTIPLIER })),
+      };
+    }
+
+    // Hand result to reel container to trigger sequential stops
+    this.renderer.reelContainer.receiveResult(result);
+    this.renderer.reelContainer.onAllStopped = (r) => this.onReelsStopped(r);
+  }
+
+  private onReelsStopped(result: SpinResult): void {
+    this.sound.stopReelSpin();
+
+    for (let i = 0; i < 5; i++) {
+      this.sound.play('reel_stop');
+    }
+
+    this.lastWin  = result.totalPayout;
+    this.balance += result.totalPayout;
+    this.renderer.ui.setBalance(this.balance);
+    this.renderer.ui.setWin(this.lastWin);
+
+    // Check scatter count for free spins trigger
+    const scatterCount = countScatters(result.grid);
+    const hasFreeSpin  = scatterCount >= FREE_SPINS_TRIGGER_COUNT;
+
+    if (result.totalPayout > 0) {
+      if (result.totalPayout >= this.currentBet * 50) {
+        this.sound.play('win_mega');
+        this.renderer.ui.showBigWinBanner(result.totalPayout);
+      } else if (result.totalPayout >= this.currentBet * 10) {
+        this.sound.play('win_big');
+        this.renderer.ui.showBigWinBanner(result.totalPayout);
+      } else {
+        this.sound.play('win_small');
+      }
+    }
+
+    if (result.wins.length > 0) {
+      this.fsm.transition('WIN_PRESENTATION');
+      this.renderer.showWins(result, () => {
+        if (hasFreeSpin && this.freeSpinsRemaining === 0) {
+          this.triggerFreeSpins();
+        } else {
+          this.afterWinOrSpin();
+        }
+      });
+    } else if (hasFreeSpin && this.freeSpinsRemaining === 0) {
+      this.fsm.transition('WIN_PRESENTATION');
+      this.triggerFreeSpins();
+    } else {
+      this.afterWinOrSpin();
+    }
+  }
+
+  private triggerFreeSpins(): void {
+    this.freeSpinsTotal     = FREE_SPINS_COUNT;
+    this.freeSpinsRemaining = FREE_SPINS_COUNT;
+    this.sound.play('free_spins_enter');
+    this.fsm.transition('FREE_SPINS_TRANSITION');
+    this.renderer.ui.showFreeSpinsOverlay(FREE_SPINS_COUNT, FREE_SPINS_MULTIPLIER);
+
+    // hideFreeSpinsOverlay triggers transition to FREE_SPINS when user taps
+    const origHide = this.renderer.ui.hideFreeSpinsOverlay.bind(this.renderer.ui);
+    this.renderer.ui.hideFreeSpinsOverlay = () => {
+      origHide();
+      this.renderer.ui.hideFreeSpinsOverlay = origHide;
+      this.fsm.transition('FREE_SPINS');
+      this.continueFreeSpins();
+    };
+  }
+
+  private continueFreeSpins(): void {
+    if (this.freeSpinsRemaining <= 0) {
+      this.endFreeSpins();
+      return;
+    }
+    this.freeSpinsRemaining--;
+    this.renderer.ui.setSpinText(`FS ${this.freeSpinsTotal - this.freeSpinsRemaining}/${this.freeSpinsTotal}`);
+    // Auto-spin
+    setTimeout(() => {
+      if (this.fsm.is('FREE_SPINS')) {
+        this.fsm.transition('SPINNING');
+        this.startSpin();
+      }
+    }, 500);
+  }
+
+  private endFreeSpins(): void {
+    this.sound.play('free_spins_exit');
+    this.fsm.transition('FREE_SPINS_END');
+    setTimeout(() => {
+      this.fsm.transition('IDLE');
+      this.renderer.ui.setSpinEnabled(true);
+      this.renderer.ui.setSpinText('GIRAR');
+    }, 1000);
+  }
+
+  private afterWinOrSpin(): void {
+    if (this.freeSpinsRemaining > 0) {
+      this.fsm.transition('FREE_SPINS');
+      this.continueFreeSpins();
+    } else {
+      if (this.fsm.canTransition('IDLE')) {
+        this.fsm.transition('IDLE');
+      }
+      this.renderer.ui.setSpinEnabled(true);
+    }
+  }
+
+  private onSpinError(err: unknown): void {
+    console.error('Spin error:', err);
+    this.sound.stopReelSpin();
+    if (this.fsm.canTransition('IDLE')) this.fsm.transition('IDLE');
+    this.balance += this.currentBet; // refund
+    this.renderer.ui.setBalance(this.balance);
+    this.renderer.ui.setSpinEnabled(true);
+    this.renderer.ui.setSpinText('ERRO');
+    setTimeout(() => this.renderer.ui.setSpinText('GIRAR'), 2000);
+  }
+
+  private onStateChange(state: ReturnType<typeof this.fsm.state.valueOf>): void {
+    // Update spin button text based on state
+    if (state === 'SPINNING') {
+      this.renderer.ui.setSpinText('...');
+    }
+  }
+}
+
+function countScatters(grid: number[][]): number {
+  let count = 0;
+  for (const reel of grid) {
+    for (const sym of reel) {
+      if (sym === SCATTER_ID) count++;
+    }
+  }
+  return count;
+}
