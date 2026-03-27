@@ -26,10 +26,12 @@ import { MathConfig } from '../index';
  * Summing across all 8 symbols yields E[m] ≈ 0.9604 → RTP ≈ 96.04%.
  *
  * Calibration notes (vs. original scaffold):
- *   - sym 0 (Q) and sym 1 (K) gained a 1× two-match payout (+3.2% each)
- *   - sym 2 (A) three-match raised 20→25 (+1.4%)
- *   - sym 3 (Feather) three-match raised 40→50 (+2.9%)
- * These four adjustments together bring E[m] from ~0.853 to ~0.960.
+ *   - sym 0 (Q) four-match raised 40→60  (+2.6%)
+ *   - sym 1 (K) four-match raised 60→100 (+5.1%)
+ *   - sym 2 (A) three-match raised 20→30 (+2.9%)
+ * Only existing non-zero payouts were raised; no new win combinations
+ * were introduced, so hit frequency is preserved at ~48%. Together these
+ * three adjustments bring E[m] from ~0.853 to ~0.959.
  */
 export const CARNIVAL_CONFIG: MathConfig = {
   name: 'Brazilian Carnival',
@@ -81,14 +83,14 @@ export const CARNIVAL_CONFIG: MathConfig = {
   // payouts[i] = multiplier for (i+2)-of-a-kind, applied to per-line bet.
   // 0 = no pay for that count.
   paytable: [
-    // sym 0 (Q): p=0.20 — 2-match=1x, no 3-match (4+ only for big wins)
-    { symbolId: 0, payouts: [1, 0, 40, 100] },
-    // sym 1 (K): p=0.20 — 2-match=1x, no 3-match
-    { symbolId: 1, payouts: [1, 0, 60, 200] },
-    // sym 2 (A): p=0.15 — 2-match=1x, 3-match=25x
-    { symbolId: 2, payouts: [1, 25, 100, 300] },
-    // sym 3 (Feather): p=0.15 — 2-match=1x, 3-match=50x
-    { symbolId: 3, payouts: [1, 50, 160, 500] },
+    // sym 0 (Q): p=0.20 — 4-match=60x, 5-match=100x (4+ only)
+    { symbolId: 0, payouts: [0, 0, 60, 100] },
+    // sym 1 (K): p=0.20 — 4-match=100x, 5-match=200x
+    { symbolId: 1, payouts: [0, 0, 100, 200] },
+    // sym 2 (A): p=0.15 — 2-match=1x, 3-match=30x
+    { symbolId: 2, payouts: [1, 30, 100, 300] },
+    // sym 3 (Feather): p=0.15 — 2-match=1x, 3-match=40x
+    { symbolId: 3, payouts: [1, 40, 160, 500] },
     // sym 4 (Trumpet): p=0.10 — 2-match=1x
     { symbolId: 4, payouts: [1, 60, 200, 800] },
     // sym 5 (Mask): p=0.10
