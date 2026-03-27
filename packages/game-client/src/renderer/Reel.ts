@@ -6,6 +6,7 @@ import {
   SYMBOL_WIDTH, SYMBOL_HEIGHT, SYMBOL_STRIDE, VISIBLE_ROWS,
   SPIN_SPEED_MAX, SPIN_ACCEL_FRAMES, SPIN_MIN_DURATION,
   BOUNCE_OVERSHOOT, BOUNCE_FRAMES, REEL_INNER_PAD,
+  ANTICIPATION_SLOW_FRAMES, ANTICIPATION_HOLD_FRAMES, ANTICIPATION_SPEED,
 } from '../config';
 import type { AssetLoader } from '../assets/AssetLoader';
 
@@ -13,7 +14,7 @@ import type { AssetLoader } from '../assets/AssetLoader';
 const BUFFER_SLOTS = 2;
 const TOTAL_SLOTS  = VISIBLE_ROWS + BUFFER_SLOTS * 2;
 
-type ReelPhase = 'idle' | 'accel' | 'spin' | 'decel' | 'bounce' | 'done';
+type ReelPhase = 'idle' | 'accel' | 'spin' | 'anticipate' | 'decel' | 'bounce' | 'done';
 
 export class Reel {
   readonly container: PIXI.Container;
@@ -38,6 +39,10 @@ export class Reel {
   /** Resolved stop position (index into strip) set when spin result arrives */
   private pendingStop: number | null = null;
   private minFrames = SPIN_MIN_DURATION;
+
+  /** When true, reel will enter 'anticipate' phase before decelerating */
+  private shouldAnticipate = false;
+  private anticipateFrames = 0;
 
   onStopped: (() => void) | null = null;
 
@@ -94,16 +99,26 @@ export class Reel {
 
   /** Start spinning. minFrames ensures at least N frames before stopping. */
   spin(minFrames = SPIN_MIN_DURATION): void {
-    this.phase      = 'accel';
-    this.frameCount = 0;
-    this.velocity   = 0;
-    this.minFrames  = minFrames;
-    this.pendingStop = null;
+    this.phase            = 'accel';
+    this.frameCount       = 0;
+    this.velocity         = 0;
+    this.minFrames        = minFrames;
+    this.pendingStop      = null;
+    this.shouldAnticipate = false;
+    this.anticipateFrames = 0;
   }
 
   /** Provide the target stop position (strip index). Reel will decelerate to it. */
   stop(stopIndex: number): void {
     this.pendingStop = stopIndex;
+  }
+
+  /**
+   * Flag this reel to pause dramatically before stopping (near-win anticipation).
+   * Must be called while the reel is still in the 'spin' phase to take effect.
+   */
+  setAnticipate(on: boolean): void {
+    this.shouldAnticipate = on;
   }
 
   update(): void {
@@ -126,9 +141,37 @@ export class Reel {
         this.wrapOffset();
 
         if (this.pendingStop !== null && this.frameCount >= this.minFrames) {
+          if (this.shouldAnticipate) {
+            this.phase = 'anticipate';
+            this.anticipateFrames = 0;
+            this.shouldAnticipate = false;
+          } else {
+            this.beginDecel();
+          }
+        }
+        break;
+
+      case 'anticipate': {
+        this.anticipateFrames++;
+        const totalAnticipateFrames = ANTICIPATION_SLOW_FRAMES + ANTICIPATION_HOLD_FRAMES;
+
+        if (this.anticipateFrames <= ANTICIPATION_SLOW_FRAMES) {
+          // Smoothly decelerate to anticipation speed
+          const t = this.anticipateFrames / ANTICIPATION_SLOW_FRAMES;
+          this.velocity = SPIN_SPEED_MAX * (1 - t) + ANTICIPATION_SPEED * t;
+        } else {
+          // Hold at low speed — dramatic pause
+          this.velocity = ANTICIPATION_SPEED;
+        }
+        this.scrollOffset += this.velocity;
+        this.wrapOffset();
+        this.updateSprites();
+
+        if (this.anticipateFrames >= totalAnticipateFrames && this.pendingStop !== null) {
           this.beginDecel();
         }
         break;
+      }
 
       case 'decel': {
         this.frameCount++;

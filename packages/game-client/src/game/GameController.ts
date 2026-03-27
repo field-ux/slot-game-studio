@@ -9,6 +9,7 @@ import {
   BET_OPTIONS, DEFAULT_BET_INDEX,
   FREE_SPINS_COUNT, FREE_SPINS_MULTIPLIER, FREE_SPINS_TRIGGER_COUNT,
   SCATTER_ID, SCATTER_PAYS,
+  WIN_TIER_BIG, WIN_TIER_MEGA,
 } from '../config';
 import type { SpinResult } from '../types';
 
@@ -142,12 +143,19 @@ export class GameController {
     const hasFreeSpin  = scatterCount >= FREE_SPINS_TRIGGER_COUNT;
 
     if (result.totalPayout > 0) {
-      if (result.totalPayout >= this.currentBet * 50) {
+      if (result.totalPayout >= this.currentBet * WIN_TIER_MEGA) {
         this.sound.play('win_mega');
         this.renderer.ui.showBigWinBanner(result.totalPayout);
+        // Multiple screen flashes for mega wins
+        this.renderer.triggerScreenFlash(0xffffff, 0.9, 3);
+      } else if (result.totalPayout >= this.currentBet * WIN_TIER_BIG) {
+        this.sound.play('win_big');
+        this.renderer.ui.showBigWinBanner(result.totalPayout);
+        this.renderer.triggerScreenFlash(0xffffcc, 0.75, 2);
       } else if (result.totalPayout >= this.currentBet * 10) {
         this.sound.play('win_big');
         this.renderer.ui.showBigWinBanner(result.totalPayout);
+        this.renderer.triggerScreenFlash(0xffd700, 0.5, 1);
       } else {
         this.sound.play('win_small');
       }
@@ -155,7 +163,7 @@ export class GameController {
 
     if (result.wins.length > 0) {
       this.fsm.transition('WIN_PRESENTATION');
-      this.renderer.showWins(result, () => {
+      this.renderer.showWins(result, this.currentBet, () => {
         if (hasFreeSpin && this.freeSpinsRemaining === 0) {
           this.triggerFreeSpins();
         } else {
@@ -193,7 +201,10 @@ export class GameController {
       return;
     }
     this.freeSpinsRemaining--;
-    this.renderer.ui.setSpinText(`FS ${this.freeSpinsTotal - this.freeSpinsRemaining}/${this.freeSpinsTotal}`);
+    this.renderer.ui.setSpinText(
+      `FS ${this.freeSpinsTotal - this.freeSpinsRemaining}/${this.freeSpinsTotal}`,
+      true, // bounce the counter to draw attention
+    );
     // Auto-spin
     setTimeout(() => {
       if (this.fsm.is('FREE_SPINS')) {

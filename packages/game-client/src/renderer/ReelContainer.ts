@@ -70,6 +70,11 @@ export class ReelContainer {
   receiveResult(result: SpinResult): void {
     this.pendingResult = result;
 
+    // Flag the last reel for anticipation when there are wins — dramatic build-up
+    if (result.wins.length > 0) {
+      this.reels[REEL_COUNT - 1].setAnticipate(true);
+    }
+
     for (let i = 0; i < REEL_COUNT; i++) {
       // grid[reel] row 0 = top visible symbol → corresponds to strip stop position
       // We need to find a strip index where strip[idx] === grid[reel][0]

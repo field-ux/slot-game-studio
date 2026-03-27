@@ -142,3 +142,23 @@ export const BOUNCE_FRAMES       = 8;    // frames for bounce back
 export const WIN_FLASH_COUNT     = 3;    // number of win flash cycles
 export const WIN_FLASH_DURATION  = 30;   // frames per flash cycle
 export const WIN_DISPLAY_FRAMES  = 180;  // total frames to show win sequence
+
+// Win celebration tiers (multiples of bet amount)
+export const WIN_TIER_MEDIUM     = 10;   // ≥10× bet → coin shower added
+export const WIN_TIER_BIG        = 50;   // ≥50× bet → screen flash + burst
+export const WIN_TIER_MEGA       = 100;  // ≥100× bet → full carnival explosion
+
+// Ambient atmosphere
+export const AMBIENT_CONFETTI_COUNT = 18;   // drifting background confetti pieces
+export const AMBIENT_LIGHT_COUNT    = 20;   // twinkling edge lights
+
+// Reel anticipation (last reel slows dramatically on a win)
+export const ANTICIPATION_SLOW_FRAMES = 15;  // frames to decelerate to anticipation speed
+export const ANTICIPATION_HOLD_FRAMES = 30;  // frames held at slow speed
+export const ANTICIPATION_SPEED       = 5;   // px/frame during anticipation
+
+// Bonus round transition
+export const BONUS_TRANSITION_FRAMES  = 35;  // scale-in animation for free spins overlay
+
+// Free spins counter bounce
+export const FS_COUNTER_BOUNCE_FRAMES = 14;  // bounce duration when counter updates
