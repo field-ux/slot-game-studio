@@ -17,16 +17,19 @@ async function main() {
     loadingBar.style.width = `${percent}%`;
   });
 
-  // 2. Create renderer (PixiJS Application)
+  // 2. Create sound manager and renderer
   const sound = new SoundManager();
 
   let controller: GameController;
 
   const renderer = new GameRenderer(canvas, assets, {
-    onSpin:        () => controller.handleSpin(),
-    onBetUp:       () => controller.handleBetUp(),
-    onBetDown:     () => controller.handleBetDown(),
-    onToggleMute:  () => controller.handleToggleMute(),
+    onSpin:           () => controller.handleSpin(),
+    onBetUp:          () => controller.handleBetUp(),
+    onBetDown:        () => controller.handleBetDown(),
+    onMaxBet:         () => controller.handleMaxBet(),
+    onToggleMute:     () => controller.handleToggleMute(),
+    onToggleAutoplay: () => controller.handleToggleAutoplay(),
+    onToggleTurbo:    () => controller.handleToggleTurbo(),
   });
 
   // 3. Create game controller
@@ -48,11 +51,19 @@ async function main() {
   window.addEventListener('pointerdown', initAudio, { once: true });
   window.addEventListener('keydown', initAudio, { once: true });
 
-  // 7. Keyboard shortcut — spacebar to spin
+  // 7. Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
     if (e.code === 'Space' || e.key === ' ') {
       e.preventDefault();
       controller.handleSpin();
+    }
+    // M = toggle mute
+    if (e.key === 'm' || e.key === 'M') {
+      controller.handleToggleMute();
+    }
+    // T = toggle turbo
+    if (e.key === 't' || e.key === 'T') {
+      controller.handleToggleTurbo();
     }
   });
 }

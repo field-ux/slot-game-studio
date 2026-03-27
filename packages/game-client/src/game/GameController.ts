@@ -9,9 +9,11 @@ import {
   BET_OPTIONS, DEFAULT_BET_INDEX,
   FREE_SPINS_COUNT, FREE_SPINS_MULTIPLIER, FREE_SPINS_TRIGGER_COUNT,
   SCATTER_ID, SCATTER_PAYS,
-  WIN_TIER_BIG, WIN_TIER_MEGA,
 } from '../config';
 import type { SpinResult } from '../types';
+
+// Autoplay step sequence: pressing AUTO cycles through these values
+const AUTOPLAY_STEPS = [5, 10, 25, 50];
 
 export class GameController {
   private readonly fsm    = new GameStateMachine();
@@ -23,6 +25,10 @@ export class GameController {
 
   private freeSpinsRemaining = 0;
   private freeSpinsTotal     = 0;
+
+  // New: autoplay & turbo state
+  private autoplayCount      = 0;   // 0 = off; >0 = spins remaining
+  private turboMode          = false;
 
   constructor(
     private readonly renderer: GameRenderer,
@@ -44,7 +50,6 @@ export class GameController {
   }
 
   async init(): Promise<void> {
-    // Fetch real balance from server (falls back to demo if not wired)
     try {
       const resp = await this.api.getBalance();
       this.balance = resp.balance;
@@ -54,13 +59,15 @@ export class GameController {
     }
   }
 
-  // ---- UI callbacks (wired from GameRenderer) ----
+  // ---- UI callbacks ----
 
   handleSpin(): void {
     if (!this.fsm.canTransition('SPINNING')) return;
     if (this.balance < this.currentBet && this.freeSpinsRemaining === 0) {
       this.renderer.ui.setSpinText('SEM SALDO');
       setTimeout(() => this.renderer.ui.setSpinText('GIRAR'), 1500);
+      // Cancel autoplay on insufficient balance
+      if (this.autoplayCount > 0) this.stopAutoplay();
       return;
     }
     this.startSpin();
@@ -78,15 +85,58 @@ export class GameController {
     this.renderer.ui.setBet(this.currentBet);
   }
 
+  handleMaxBet(): void {
+    if (!this.fsm.is('IDLE')) return;
+    this.betIndex = BET_OPTIONS.length - 1;
+    this.renderer.ui.setBet(this.currentBet);
+  }
+
   handleToggleMute(): void {
     this.sound.muted = !this.sound.muted;
+    this.renderer.ui.setMuted(this.sound.muted);
+  }
+
+  handleToggleAutoplay(): void {
+    if (this.autoplayCount > 0) {
+      // Currently running — cancel
+      this.stopAutoplay();
+      return;
+    }
+
+    // Cycle to next autoplay step
+    // Find the smallest step that hasn't been used yet in this press sequence.
+    // For simplicity: just start at first step on first press, cycle on repeated presses.
+    // Actual implementation: cycle through AUTOPLAY_STEPS on repeated taps.
+    // State: track which step index we're on.
+    const stepIdx = (this as unknown as { _autoStepIdx?: number })._autoStepIdx ?? 0;
+    const count   = AUTOPLAY_STEPS[stepIdx % AUTOPLAY_STEPS.length];
+    (this as unknown as { _autoStepIdx?: number })._autoStepIdx = stepIdx + 1;
+
+    this.autoplayCount = count;
+    this.renderer.ui.setAutoplayDisplay(true, this.autoplayCount);
+
+    // Auto-trigger first spin if idle
+    if (this.fsm.is('IDLE')) {
+      this.handleSpin();
+    }
+  }
+
+  handleToggleTurbo(): void {
+    this.turboMode = !this.turboMode;
+    this.renderer.ui.setTurboActive(this.turboMode);
+  }
+
+  private stopAutoplay(): void {
+    this.autoplayCount = 0;
+    (this as unknown as { _autoStepIdx?: number })._autoStepIdx = 0;
+    this.renderer.ui.setAutoplayDisplay(false, 0);
   }
 
   // ---- Core game flow ----
 
   private async startSpin(): Promise<void> {
     const isFreeSpins = this.freeSpinsRemaining > 0;
-    const bet         = isFreeSpins ? this.currentBet : this.currentBet;
+    const bet         = this.currentBet;
 
     if (!isFreeSpins) {
       this.balance -= bet;
@@ -98,12 +148,9 @@ export class GameController {
     this.renderer.ui.setSpinEnabled(false);
 
     this.fsm.transition('SPINNING');
-
-    // Start reel animation
     this.renderer.reelContainer.startSpin();
     this.sound.startReelSpin();
 
-    // Request spin from server
     let result: SpinResult;
     try {
       result = await this.api.spin({ betAmount: bet });
@@ -121,7 +168,6 @@ export class GameController {
       };
     }
 
-    // Hand result to reel container to trigger sequential stops
     this.renderer.reelContainer.receiveResult(result);
     this.renderer.reelContainer.onAllStopped = (r) => this.onReelsStopped(r);
   }
@@ -138,27 +184,30 @@ export class GameController {
     this.renderer.ui.setBalance(this.balance);
     this.renderer.ui.setWin(this.lastWin);
 
-    // Check scatter count for free spins trigger
+    // Record spin in history
+    this.renderer.ui.addSpinHistoryEntry({
+      bet: this.currentBet,
+      win: result.totalPayout,
+    });
+
     const scatterCount = countScatters(result.grid);
     const hasFreeSpin  = scatterCount >= FREE_SPINS_TRIGGER_COUNT;
 
     if (result.totalPayout > 0) {
-      if (result.totalPayout >= this.currentBet * WIN_TIER_MEGA) {
+      if (result.totalPayout >= this.currentBet * 50) {
         this.sound.play('win_mega');
-        this.renderer.ui.showBigWinBanner(result.totalPayout);
-        // Multiple screen flashes for mega wins
-        this.renderer.triggerScreenFlash(0xffffff, 0.9, 3);
-      } else if (result.totalPayout >= this.currentBet * WIN_TIER_BIG) {
-        this.sound.play('win_big');
-        this.renderer.ui.showBigWinBanner(result.totalPayout);
-        this.renderer.triggerScreenFlash(0xffffcc, 0.75, 2);
+        this.renderer.ui.showBigWinBanner(result.totalPayout, this.currentBet);
       } else if (result.totalPayout >= this.currentBet * 10) {
         this.sound.play('win_big');
-        this.renderer.ui.showBigWinBanner(result.totalPayout);
-        this.renderer.triggerScreenFlash(0xffd700, 0.5, 1);
+        this.renderer.ui.showBigWinBanner(result.totalPayout, this.currentBet);
       } else {
         this.sound.play('win_small');
       }
+    }
+
+    // Cancel autoplay if free spins triggered
+    if (hasFreeSpin && this.freeSpinsRemaining === 0 && this.autoplayCount > 0) {
+      this.stopAutoplay();
     }
 
     if (result.wins.length > 0) {
@@ -185,7 +234,6 @@ export class GameController {
     this.fsm.transition('FREE_SPINS_TRANSITION');
     this.renderer.ui.showFreeSpinsOverlay(FREE_SPINS_COUNT, FREE_SPINS_MULTIPLIER);
 
-    // hideFreeSpinsOverlay triggers transition to FREE_SPINS when user taps
     const origHide = this.renderer.ui.hideFreeSpinsOverlay.bind(this.renderer.ui);
     this.renderer.ui.hideFreeSpinsOverlay = () => {
       origHide();
@@ -203,15 +251,15 @@ export class GameController {
     this.freeSpinsRemaining--;
     this.renderer.ui.setSpinText(
       `FS ${this.freeSpinsTotal - this.freeSpinsRemaining}/${this.freeSpinsTotal}`,
-      true, // bounce the counter to draw attention
+      true,
     );
-    // Auto-spin
+    const delay = this.turboMode ? 200 : 500;
     setTimeout(() => {
       if (this.fsm.is('FREE_SPINS')) {
         this.fsm.transition('SPINNING');
         this.startSpin();
       }
-    }, 500);
+    }, delay);
   }
 
   private endFreeSpins(): void {
@@ -228,11 +276,27 @@ export class GameController {
     if (this.freeSpinsRemaining > 0) {
       this.fsm.transition('FREE_SPINS');
       this.continueFreeSpins();
-    } else {
-      if (this.fsm.canTransition('IDLE')) {
-        this.fsm.transition('IDLE');
+      return;
+    }
+
+    if (this.fsm.canTransition('IDLE')) {
+      this.fsm.transition('IDLE');
+    }
+    this.renderer.ui.setSpinEnabled(true);
+
+    // Continue autoplay
+    if (this.autoplayCount > 0) {
+      this.autoplayCount--;
+      this.renderer.ui.setAutoplayDisplay(this.autoplayCount > 0, this.autoplayCount);
+
+      if (this.autoplayCount === 0) {
+        this.stopAutoplay();
+      } else {
+        const delay = this.turboMode ? 300 : 800;
+        setTimeout(() => {
+          if (this.fsm.is('IDLE')) this.handleSpin();
+        }, delay);
       }
-      this.renderer.ui.setSpinEnabled(true);
     }
   }
 
@@ -244,11 +308,11 @@ export class GameController {
     this.renderer.ui.setBalance(this.balance);
     this.renderer.ui.setSpinEnabled(true);
     this.renderer.ui.setSpinText('ERRO');
+    if (this.autoplayCount > 0) this.stopAutoplay();
     setTimeout(() => this.renderer.ui.setSpinText('GIRAR'), 2000);
   }
 
   private onStateChange(state: ReturnType<typeof this.fsm.state.valueOf>): void {
-    // Update spin button text based on state
     if (state === 'SPINNING') {
       this.renderer.ui.setSpinText('...');
     }
