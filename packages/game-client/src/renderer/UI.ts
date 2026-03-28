@@ -1,4 +1,5 @@
-// Game UI — header, enhanced footer (bet controls, spin, autoplay, turbo, nav bar)
+// Game UI — futuristic holographic HUD panels, energy-orb spin button,
+// angular nav buttons, upgraded win banner.
 // Overlays: PaytableScreen, InfoScreen, SettingsPanel
 // All pure PixiJS — no DOM elements
 
@@ -20,25 +21,34 @@ const BET_ROW_Y   = FOOTER_Y + 10;                          // 470
 const SPIN_CTR_Y  = FOOTER_Y + 110;                         // 570
 const NAV_BAR_Y   = FOOTER_Y + 200;                         // 660
 
+const HEADER_H    = REEL_AREA_TOP - 6;                      // 114
+const PANEL_SKEW  = 14;                                      // px of parallelogram slant
+const SCAN_PERIOD = 180;                                     // frames for scan-line sweep
+
 // ---- Text styles ----
 const TEXT_STYLE_LABEL: Partial<PIXI.ITextStyle> = {
   fontFamily: 'Arial', fontSize: 11, fill: 0xaaaaaa, fontWeight: 'bold',
 };
 const TEXT_STYLE_VALUE: Partial<PIXI.ITextStyle> = {
   fontFamily: 'Arial', fontSize: 20, fill: 0xffd700, fontWeight: 'bold',
+  letterSpacing: 3,
   dropShadow: true, dropShadowDistance: 1, dropShadowColor: 0x000000,
 };
 const TEXT_STYLE_WIN: Partial<PIXI.ITextStyle> = {
   fontFamily: 'Arial', fontSize: 28, fill: 0xffd700, fontWeight: 'bold',
   stroke: 0x000000, strokeThickness: 4,
-  dropShadow: true, dropShadowDistance: 3, dropShadowColor: 0xff6600,
+  dropShadow: true, dropShadowDistance: 3, dropShadowColor: 0xffd700,
+  dropShadowBlur: 12,
 };
 
-// Ease-out-back — springy feel for overlay entry
+// Ease helpers
 function easeOutBack(t: number): number {
   const c1 = 1.70158;
   const c3 = c1 + 1;
   return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+}
+function easeOutCubic(t: number): number {
+  return 1 - Math.pow(1 - t, 3);
 }
 
 export type UICallback = {
@@ -54,6 +64,52 @@ export type UICallback = {
 // Re-export for GameController
 export type { SpinHistoryEntry };
 
+// ---- Draw helpers (module-level) ----
+
+/** Draw a static circuit-trace pattern inside given bounds */
+function drawCircuitPattern(g: PIXI.Graphics, ox: number, oy: number, w: number, h: number): void {
+  g.lineStyle(1, 0x220044, 0.12);
+  // Horizontal traces
+  const hTraces = [
+    [0.05, 0.35, 0.20], [0.15, 0.55, 0.40], [0.45, 0.85, 0.60],
+    [0.10, 0.40, 0.80], [0.60, 0.95, 0.30], [0.20, 0.50, 0.70],
+  ];
+  for (const [x1f, x2f, yf] of hTraces) {
+    const y = oy + h * yf;
+    const x1 = ox + w * x1f;
+    const x2 = ox + w * x2f;
+    g.moveTo(x1, y);
+    g.lineTo(x2, y);
+    g.drawRect(x2 - 2, y - 2, 4, 4);
+  }
+  // Vertical connections
+  const vTraces = [
+    [0.35, 0.20, 0.40], [0.55, 0.40, 0.60],
+    [0.40, 0.60, 0.80], [0.85, 0.30, 0.60],
+  ];
+  for (const [xf, y1f, y2f] of vTraces) {
+    const x = ox + w * xf;
+    g.moveTo(x, oy + h * y1f);
+    g.lineTo(x, oy + h * y2f);
+  }
+}
+
+/** Draw a parallelogram polygon */
+function drawParallelogram(
+  g: PIXI.Graphics, x: number, y: number, w: number, h: number, skew: number,
+  fill: number, fillAlpha: number, stroke: number, strokeAlpha: number,
+): void {
+  g.beginFill(fill, fillAlpha);
+  g.lineStyle(1, stroke, strokeAlpha);
+  g.drawPolygon([
+    x + skew, y,
+    x + w, y,
+    x + w - skew, y + h,
+    x, y + h,
+  ]);
+  g.endFill();
+}
+
 export class GameUI {
   readonly container: PIXI.Container;
 
@@ -66,6 +122,12 @@ export class GameUI {
   private spinButton!:   PIXI.Container;
   private spinBg!:       PIXI.Graphics;
   private spinText!:     PIXI.Text;
+  private spinOuterRing!: PIXI.Graphics;
+  private spinRotatingArc!: PIXI.Graphics;
+  private spinFlash!:    PIXI.Graphics;
+  private spinPressPhase: 'idle' | 'down' | 'up' = 'idle';
+  private spinPressFrame = 0;
+  private spinInnerFlashFrames = 0;
 
   // Autoplay button
   private autoBtnBg!:    PIXI.Graphics;
@@ -79,6 +141,13 @@ export class GameUI {
   private muteNavTxt!:   PIXI.Text;
   private muteNavBg!:    PIXI.Graphics;
 
+  // Nav button glow layers (for mute active state)
+  private navGlowLayers: Map<string, PIXI.Graphics> = new Map();
+
+  // Scan-line graphics
+  private headerScanLine!: PIXI.Graphics;
+  private footerScanLine!: PIXI.Graphics;
+
   // Free spins overlay
   private freeSpinsOverlay!:   PIXI.Container;
   private freeSpinsCountText!: PIXI.Text;
@@ -91,6 +160,12 @@ export class GameUI {
   private fsScanLineFrame = 0;
   private fsScanLineActive = false;
   private fsGlowPulseActive = false;
+
+  // Win banner animation
+  private winBannerAmtText: PIXI.Text | null = null;
+  private winBannerSparkleGfx: PIXI.Graphics | null = null;
+  private winBannerEntryFrame = 0;
+  private winBannerAnimating = false;
 
   // Overlay screens
   readonly paytableScreen: PaytableScreen;
@@ -128,15 +203,29 @@ export class GameUI {
     this.settingsPanel.onTurboToggle = () => this.callbacks.onToggleTurbo();
   }
 
-  // ---- Build: Header ----
+  // ================================================================
+  //  Build: Header (parallelogram panel + circuit + scan-line)
+  // ================================================================
 
   private buildHeader(): void {
+    // Parallelogram background
     const headerBg = new PIXI.Graphics();
-    headerBg.beginFill(0x0a0020, 0.92);
-    headerBg.lineStyle(1, 0x440088, 0.8);
-    headerBg.drawRoundedRect(0, 0, GAME_WIDTH, REEL_AREA_TOP - 6, 12);
-    headerBg.endFill();
+    drawParallelogram(headerBg, 0, 0, GAME_WIDTH, HEADER_H,
+      PANEL_SKEW, 0x050015, 0.92, 0x3300aa, 0.8);
     this.container.addChild(headerBg);
+
+    // Circuit pattern overlay (static)
+    const circuit = new PIXI.Graphics();
+    drawCircuitPattern(circuit, 0, 0, GAME_WIDTH, HEADER_H);
+    this.container.addChild(circuit);
+
+    // Scan-line (animated in update())
+    this.headerScanLine = new PIXI.Graphics();
+    this.headerScanLine.beginFill(0x4400cc, 0.5);
+    this.headerScanLine.drawRect(0, 0, GAME_WIDTH, 2);
+    this.headerScanLine.endFill();
+    this.headerScanLine.y = 0;
+    this.container.addChild(this.headerScanLine);
 
     // Title
     const title = new PIXI.Text('🎭 CARNAVAL SLOTS', {
@@ -147,11 +236,11 @@ export class GameUI {
     title.y = 8;
     this.container.addChild(title);
 
-    // Balance panel (left)
+    // Balance panel (left) — dark LED-style box
     const balBg = new PIXI.Graphics();
-    balBg.beginFill(0x110033, 0.8);
-    balBg.lineStyle(1, 0x440088, 0.5);
-    balBg.drawRoundedRect(14, 44, 130, 52, 8);
+    balBg.beginFill(0x220044, 0.8);
+    balBg.lineStyle(1, 0x6600cc, 0.7);
+    balBg.drawRoundedRect(14, 44, 130, 52, 6);
     balBg.endFill();
     this.container.addChild(balBg);
 
@@ -165,11 +254,11 @@ export class GameUI {
     this.balanceValue.y = 64;
     this.container.addChild(this.balanceValue);
 
-    // Win panel (right)
+    // Win panel (right) — dark LED-style box
     const winBg = new PIXI.Graphics();
-    winBg.beginFill(0x110033, 0.8);
-    winBg.lineStyle(1, 0x440088, 0.5);
-    winBg.drawRoundedRect(GAME_WIDTH - 144, 44, 130, 52, 8);
+    winBg.beginFill(0x220044, 0.8);
+    winBg.lineStyle(1, 0x6600cc, 0.7);
+    winBg.drawRoundedRect(GAME_WIDTH - 144, 44, 130, 52, 6);
     winBg.endFill();
     this.container.addChild(winBg);
 
@@ -184,30 +273,54 @@ export class GameUI {
     this.container.addChild(this.winValue);
   }
 
-  // ---- Build: Footer ----
+  // ================================================================
+  //  Build: Footer (parallelogram panel + bright top line + circuit)
+  // ================================================================
 
   private buildFooter(): void {
+    // Parallelogram background
     const footerBg = new PIXI.Graphics();
-    footerBg.beginFill(0x0a0020, 0.92);
-    footerBg.lineStyle(1, 0x440088, 0.8);
-    footerBg.drawRoundedRect(0, FOOTER_Y, GAME_WIDTH, FOOTER_H, 12);
-    footerBg.endFill();
+    drawParallelogram(footerBg, 0, FOOTER_Y, GAME_WIDTH, FOOTER_H,
+      PANEL_SKEW, 0x050015, 0.92, 0x3300aa, 0.8);
     this.container.addChild(footerBg);
+
+    // Bright top-edge line
+    const topLine = new PIXI.Graphics();
+    topLine.lineStyle(1, 0x6600ff, 1);
+    topLine.moveTo(0, FOOTER_Y);
+    topLine.lineTo(GAME_WIDTH, FOOTER_Y);
+    this.container.addChild(topLine);
+
+    // Circuit pattern overlay (static)
+    const circuit = new PIXI.Graphics();
+    drawCircuitPattern(circuit, 0, FOOTER_Y, GAME_WIDTH, FOOTER_H);
+    this.container.addChild(circuit);
+
+    // Scan-line (animated, phase offset 90)
+    this.footerScanLine = new PIXI.Graphics();
+    this.footerScanLine.beginFill(0x4400cc, 0.5);
+    this.footerScanLine.drawRect(0, 0, GAME_WIDTH, 2);
+    this.footerScanLine.endFill();
+    this.footerScanLine.y = FOOTER_Y;
+    this.container.addChild(this.footerScanLine);
 
     this.buildBetControls();
     this.buildSpinArea();
     this.buildNavBar();
   }
 
+  // ================================================================
+  //  Build: Bet controls (LED-style value boxes)
+  // ================================================================
+
   private buildBetControls(): void {
-    // Centered: [−] [R$ X.XX APOSTA] [+] [MAX APOSTA]
     const BTN_W   = 46;
     const BTN_H   = 48;
     const DISP_W  = 118;
     const MAX_W   = 90;
     const GAP     = 8;
-    const totalW  = BTN_W + GAP + DISP_W + GAP + BTN_W + GAP + MAX_W; // 330
-    const startX  = (GAME_WIDTH - totalW) / 2;                          // 129
+    const totalW  = BTN_W + GAP + DISP_W + GAP + BTN_W + GAP + MAX_W;
+    const startX  = (GAME_WIDTH - totalW) / 2;
 
     const dispX   = startX + BTN_W + GAP;
     const plusX   = dispX + DISP_W + GAP;
@@ -219,11 +332,11 @@ export class GameUI {
     minusBtn.y = BET_ROW_Y;
     this.container.addChild(minusBtn);
 
-    // Bet display box
+    // Bet display box — dark LED-style
     const dispBg = new PIXI.Graphics();
-    dispBg.beginFill(0x110033, 0.9);
+    dispBg.beginFill(0x220044, 0.9);
     dispBg.lineStyle(1, 0x6600cc, 0.7);
-    dispBg.drawRoundedRect(dispX, BET_ROW_Y, DISP_W, BTN_H, 8);
+    dispBg.drawRoundedRect(dispX, BET_ROW_Y, DISP_W, BTN_H, 6);
     dispBg.endFill();
     this.container.addChild(dispBg);
 
@@ -274,6 +387,10 @@ export class GameUI {
     this.container.addChild(maxBtn);
   }
 
+  // ================================================================
+  //  Build: Spin area (energy-orb spin button + auto/turbo flanks)
+  // ================================================================
+
   private buildSpinArea(): void {
     // AUTO button (left flank)
     const autoContainer = new PIXI.Container();
@@ -291,24 +408,51 @@ export class GameUI {
     autoContainer.on('pointerdown', () => this.callbacks.onToggleAutoplay());
     this.container.addChild(autoContainer);
 
-    // SPIN button (center)
+    // SPIN button (center) — energy orb
     this.spinButton = new PIXI.Container();
     this.spinBg     = new PIXI.Graphics();
-    this.spinText   = new PIXI.Text('GIRAR', {
-      fontFamily: 'Arial', fontSize: 22, fill: 0xffffff, fontWeight: 'bold',
-      stroke: 0x000000, strokeThickness: 3,
-    });
+
+    // Outer oscillating ring (behind main bg)
+    this.spinOuterRing = new PIXI.Graphics();
+    this.spinButton.addChild(this.spinOuterRing);
+
     this.drawSpinButton(false);
+    this.spinButton.addChild(this.spinBg);
+
+    // Inner flash overlay (for press animation)
+    this.spinFlash = new PIXI.Graphics();
+    this.spinFlash.beginFill(0xffffff, 0.85);
+    this.spinFlash.drawCircle(50, 50, 24);
+    this.spinFlash.endFill();
+    this.spinFlash.visible = false;
+    this.spinButton.addChild(this.spinFlash);
+
+    // Spin label — bold uppercase, letterSpacing: 2
+    this.spinText = new PIXI.Text('GIRAR', {
+      fontFamily: 'Arial', fontSize: 22, fill: 0xffffff, fontWeight: 'bold',
+      stroke: 0x000000, strokeThickness: 3, letterSpacing: 2,
+    });
     this.spinText.x = 50 - this.spinText.width / 2;
     this.spinText.y = 50 - this.spinText.height / 2;
-    this.spinButton.addChild(this.spinBg);
     this.spinButton.addChild(this.spinText);
+
+    // Rotating arc overlay (only visible during spin)
+    this.spinRotatingArc = new PIXI.Graphics();
+    this.spinRotatingArc.visible = false;
+    this.spinButton.addChild(this.spinRotatingArc);
+
     this.spinButton.x = GAME_WIDTH / 2 - 50;
     this.spinButton.y = SPIN_CTR_Y - 50;
     this.spinButton.interactive = true;
     this.spinButton.cursor = 'pointer';
     this.spinButton.on('pointerdown', () => {
-      if (this._spinEnabled) this.callbacks.onSpin();
+      if (this._spinEnabled) {
+        // Trigger press animation
+        this.spinPressPhase = 'down';
+        this.spinPressFrame = 0;
+        this.spinInnerFlashFrames = 2;
+        this.callbacks.onSpin();
+      }
     });
     this.container.addChild(this.spinButton);
 
@@ -327,10 +471,14 @@ export class GameUI {
     this.container.addChild(turboContainer);
   }
 
+  // ================================================================
+  //  Build: Nav bar (angular icon buttons with glow)
+  // ================================================================
+
   private buildNavBar(): void {
     const BTN_W   = 52;
-    const BTN_H   = 44;
-    const spacing = (GAME_WIDTH - 4 * BTN_W) / 5;   // ≈ 76px
+    const BTN_H   = 36;
+    const spacing = (GAME_WIDTH - 4 * BTN_W) / 5;
 
     const navDefs = [
       { icon: '📊', label: 'TABELA', action: () => this.paytableScreen.show() },
@@ -343,21 +491,35 @@ export class GameUI {
       const x = spacing + i * (BTN_W + spacing);
 
       const cont = new PIXI.Container();
-      const bg   = new PIXI.Graphics();
-      bg.beginFill(0x110033, 0.88);
-      bg.lineStyle(1, 0x440088, 0.7);
-      bg.drawRoundedRect(0, 0, BTN_W, BTN_H, 8);
+
+      // Glow layer (behind button, for active state — hidden by default)
+      const glow = new PIXI.Graphics();
+      glow.beginFill(0x9900ff, 0.12);
+      glow.drawRoundedRect(-4, -4, BTN_W + 8, BTN_H + 8, 8);
+      glow.endFill();
+      glow.beginFill(0x9900ff, 0.06);
+      glow.drawRoundedRect(-8, -8, BTN_W + 16, BTN_H + 16, 12);
+      glow.endFill();
+      glow.visible = false;
+      cont.addChild(glow);
+      this.navGlowLayers.set(def.label, glow);
+
+      // Button background
+      const bg = new PIXI.Graphics();
+      bg.beginFill(0x0a0020, 0.88);
+      bg.lineStyle(1, 0x4400aa, 0.7);
+      bg.drawRoundedRect(0, 0, BTN_W, BTN_H, 4);
       bg.endFill();
       cont.addChild(bg);
 
-      const iconTxt = new PIXI.Text(def.icon, { fontFamily: 'Arial', fontSize: 18, fill: 0xffffff });
+      const iconTxt = new PIXI.Text(def.icon, { fontFamily: 'Arial', fontSize: 16, fill: 0xffffff });
       iconTxt.x = BTN_W / 2 - iconTxt.width / 2;
-      iconTxt.y = 4;
+      iconTxt.y = 3;
       cont.addChild(iconTxt);
 
       const lbl = new PIXI.Text(def.label, { fontFamily: 'Arial', fontSize: 9, fill: 0x777777, fontWeight: 'bold' });
       lbl.x = BTN_W / 2 - lbl.width / 2;
-      lbl.y = BTN_H - 14;
+      lbl.y = BTN_H - 12;
       cont.addChild(lbl);
 
       if (def.label === 'SOM') {
@@ -370,28 +532,52 @@ export class GameUI {
       cont.interactive = true;
       cont.cursor = 'pointer';
       cont.on('pointerdown', def.action);
-      cont.on('pointerover', () => { bg.alpha = 1.0; });
-      cont.on('pointerout',  () => { bg.alpha = 0.88; });
+      cont.on('pointerover', () => {
+        // Brighten border to 0xcc00ff on hover
+        bg.clear();
+        bg.beginFill(0x0a0020, 1.0);
+        bg.lineStyle(1, 0xcc00ff, 1);
+        bg.drawRoundedRect(0, 0, BTN_W, BTN_H, 4);
+        bg.endFill();
+      });
+      cont.on('pointerout', () => {
+        bg.clear();
+        bg.beginFill(0x0a0020, 0.88);
+        bg.lineStyle(1, 0x4400aa, 0.7);
+        bg.drawRoundedRect(0, 0, BTN_W, BTN_H, 4);
+        bg.endFill();
+      });
       this.container.addChild(cont);
     });
   }
 
-  // ---- Drawing helpers ----
+  // ================================================================
+  //  Drawing helpers
+  // ================================================================
 
+  /** Energy-orb spin button: 3 concentric circles + inner ring */
   private drawSpinButton(spinning: boolean): void {
-    const g      = this.spinBg;
-    const color  = spinning ? 0x880000 : 0xcc0000;
-    const border = spinning ? 0x440000 : 0xff4444;
+    const g = this.spinBg;
     g.clear();
-    g.beginFill(border, 0.4);
-    g.drawCircle(50, 50, 56);
-    g.endFill();
-    g.beginFill(color);
-    g.lineStyle(3, border, 1);
+
+    // Outer circle (r=50)
+    g.beginFill(spinning ? 0x880022 : 0xff0055);
     g.drawCircle(50, 50, 50);
     g.endFill();
-    g.lineStyle(2, 0xffffff, 0.15);
-    g.drawCircle(50, 50, 40);
+
+    // Mid circle (r=38)
+    g.beginFill(spinning ? 0x660022 : 0xcc0044);
+    g.drawCircle(50, 50, 38);
+    g.endFill();
+
+    // Inner circle (r=24)
+    g.beginFill(spinning ? 0x440011 : 0x660033);
+    g.drawCircle(50, 50, 24);
+    g.endFill();
+
+    // Inner ring — 2 px stroke at r-6 = 44
+    g.lineStyle(2, 0xff4477, 0.9);
+    g.drawCircle(50, 50, 44);
   }
 
   private drawAutoButton(active: boolean, count: number): void {
@@ -424,7 +610,9 @@ export class GameUI {
     this.turboBtnTxt.y = 32 - this.turboBtnTxt.height / 2;
   }
 
-  // ---- Free Spins Overlay ----
+  // ================================================================
+  //  Free Spins Overlay (preserved from existing implementation)
+  // ================================================================
 
   private buildFreeSpinsOverlay(): void {
     this.freeSpinsOverlay = new PIXI.Container();
@@ -490,20 +678,74 @@ export class GameUI {
     this.container.addChild(this.freeSpinsOverlay);
   }
 
-  // ---- Render loop ----
+  // ================================================================
+  //  Render loop
+  // ================================================================
 
   update(): void {
     this.frame++;
 
-    // Spin button pulse while spinning
-    if (!this._spinEnabled) {
+    // ---- Scan-line sweep: header (phase 0), footer (phase 90) ----
+    const hScanFrame = this.frame % SCAN_PERIOD;
+    this.headerScanLine.y = (hScanFrame / SCAN_PERIOD) * HEADER_H;
+
+    const fScanFrame = (this.frame + 90) % SCAN_PERIOD;
+    this.footerScanLine.y = FOOTER_Y + (fScanFrame / SCAN_PERIOD) * FOOTER_H;
+
+    // ---- Spin button: press animation ----
+    if (this.spinPressPhase !== 'idle') {
+      this.spinPressFrame++;
+      if (this.spinPressPhase === 'down') {
+        const t = Math.min(1, this.spinPressFrame / 3);
+        this.spinButton.scale.set(1 - 0.08 * t);
+        if (t >= 1) {
+          this.spinPressPhase = 'up';
+          this.spinPressFrame = 0;
+        }
+      } else {
+        const t = Math.min(1, this.spinPressFrame / 5);
+        this.spinButton.scale.set(0.92 + 0.08 * t);
+        if (t >= 1) {
+          this.spinPressPhase = 'idle';
+          this.spinPressFrame = 0;
+        }
+      }
+    } else if (!this._spinEnabled) {
+      // Spin pulse while spinning
       const pulse = (Math.sin(this.frame * 0.14) + 1) / 2;
       this.spinButton.scale.set(0.93 + pulse * 0.07);
     } else if (this.spinButton.scale.x !== 1) {
       this.spinButton.scale.set(1);
     }
 
-    // Free spins overlay scale-in
+    // ---- Spin button: inner flash ----
+    if (this.spinInnerFlashFrames > 0) {
+      this.spinFlash.visible = true;
+      this.spinInnerFlashFrames--;
+    } else {
+      this.spinFlash.visible = false;
+    }
+
+    // ---- Spin button: outer oscillating ring (idle) ----
+    {
+      const a = 0.4 + Math.sin(this.frame * 0.08) * 0.4;
+      this.spinOuterRing.clear();
+      this.spinOuterRing.lineStyle(2, 0xff0055, a);
+      this.spinOuterRing.drawCircle(50, 50, 54);
+    }
+
+    // ---- Spin button: rotating arc (only while spinning) ----
+    if (!this._spinEnabled) {
+      this.spinRotatingArc.visible = true;
+      const angle = this.frame * 8 * Math.PI / 180; // 8 degrees/frame
+      this.spinRotatingArc.clear();
+      this.spinRotatingArc.lineStyle(3, 0xffffff, 0.8);
+      this.spinRotatingArc.arc(50, 50, 46, angle, angle + Math.PI * 2 / 3);
+    } else {
+      this.spinRotatingArc.visible = false;
+    }
+
+    // ---- Free spins overlay scale-in ----
     if (this.overlayAnimating) {
       this.overlayAnimFrame++;
       const progress = Math.min(1, this.overlayAnimFrame / BONUS_TRANSITION_FRAMES);
@@ -540,11 +782,10 @@ export class GameUI {
         const t = this.fsScanLineFrame / sweepDuration;
         const panelW = GAME_WIDTH - 60;
         const lineX = -panelW / 2 + t * panelW;
-        const alpha = 0.7 * (1 - Math.abs(t - 0.5) * 2); // brightest at center
+        const alpha = 0.7 * (1 - Math.abs(t - 0.5) * 2);
         sg.beginFill(0xffffff, alpha);
         sg.drawRect(lineX, -100, 3, 200);
         sg.endFill();
-        // Wider soft glow behind
         sg.beginFill(0x00ff66, alpha * 0.3);
         sg.drawRect(lineX - 8, -100, 19, 200);
         sg.endFill();
@@ -553,7 +794,7 @@ export class GameUI {
       }
     }
 
-    // Free spins panel background glow pulse (continuous while overlay visible)
+    // Free spins panel background glow pulse
     if (this.freeSpinsOverlay.visible && this.fsGlowPulseActive) {
       const glowPulse = (Math.sin(this.frame * 0.06) + 1) / 2;
       const panelW = GAME_WIDTH - 60;
@@ -563,13 +804,12 @@ export class GameUI {
       this.freeSpinsPanel.lineStyle(3 + glowPulse * 2, 0x00ff66, 0.7 + glowPulse * 0.3);
       this.freeSpinsPanel.drawRoundedRect(-panelW / 2, -panelH / 2, panelW, panelH, 20);
       this.freeSpinsPanel.endFill();
-      // Subtle inner glow fill
       this.freeSpinsPanel.beginFill(0x00ff66, glowPulse * 0.05);
       this.freeSpinsPanel.drawRoundedRect(-panelW / 2 + 4, -panelH / 2 + 4, panelW - 8, panelH - 8, 16);
       this.freeSpinsPanel.endFill();
     }
 
-    // Spin text bounce
+    // ---- Spin text bounce ----
     if (this.counterBounceFrame > 0) {
       const t      = 1 - this.counterBounceFrame / FS_COUNTER_BOUNCE_FRAMES;
       const bounce = Math.sin(t * Math.PI) * 0.35;
@@ -578,9 +818,36 @@ export class GameUI {
     } else if (this.spinText.scale.x !== 1) {
       this.spinText.scale.set(1);
     }
+
+    // ---- Win banner sparkle + entry animation ----
+    if (this.winBannerAnimating && this.winBannerAmtText) {
+      this.winBannerEntryFrame++;
+      const t = Math.min(1, this.winBannerEntryFrame / 8);
+      const s = 0.8 + 0.2 * easeOutCubic(t);
+      this.winBannerAmtText.scale.set(s);
+      if (t >= 1) this.winBannerAnimating = false;
+    }
+
+    if (this.winBannerSparkleGfx) {
+      this.winBannerSparkleGfx.clear();
+      // Pulse alpha for sparkle dots
+      const sparkleAlpha = 0.4 + (Math.sin(this.frame * 0.12) + 1) * 0.3;
+      this.winBannerSparkleGfx.beginFill(0xffd700, sparkleAlpha);
+      // Positions are stored via tag data, draw at fixed offsets
+      const sg = this.winBannerSparkleGfx;
+      const positions = (sg as any).__sparklePositions as { x: number; y: number }[] | undefined;
+      if (positions) {
+        for (const p of positions) {
+          sg.drawCircle(p.x, p.y, 3);
+        }
+      }
+      sg.endFill();
+    }
   }
 
-  // ---- Public API ----
+  // ================================================================
+  //  Public API
+  // ================================================================
 
   setBalance(amount: number): void {
     this.balanceValue.text = `R$ ${amount.toFixed(2)}`;
@@ -588,7 +855,6 @@ export class GameUI {
 
   setBet(amount: number): void {
     this.betDisplayTxt.text = `R$ ${amount.toFixed(2)}`;
-    // Re-center in its display box
     const DISP_W = 118;
     const dispX  = (GAME_WIDTH - (46 + 8 + DISP_W + 8 + 46 + 8 + 90)) / 2 + 46 + 8;
     this.betDisplayTxt.x = dispX + DISP_W / 2 - this.betDisplayTxt.width / 2;
@@ -618,7 +884,22 @@ export class GameUI {
     this._muted = muted;
     if (this.muteNavTxt) {
       this.muteNavTxt.text = muted ? '🔇' : '🔊';
-      this.muteNavBg.alpha = muted ? 0.5 : 0.88;
+      // Active state for mute nav button
+      const glow = this.navGlowLayers.get('SOM');
+      if (glow) glow.visible = muted;
+      if (muted) {
+        this.muteNavBg.clear();
+        this.muteNavBg.beginFill(0x1a0044, 0.95);
+        this.muteNavBg.lineStyle(1, 0x9900ff, 1);
+        this.muteNavBg.drawRoundedRect(0, 0, 52, 36, 4);
+        this.muteNavBg.endFill();
+      } else {
+        this.muteNavBg.clear();
+        this.muteNavBg.beginFill(0x0a0020, 0.88);
+        this.muteNavBg.lineStyle(1, 0x4400aa, 0.7);
+        this.muteNavBg.drawRoundedRect(0, 0, 52, 36, 4);
+        this.muteNavBg.endFill();
+      }
     }
     this.settingsPanel.syncMuted(muted);
   }
@@ -677,7 +958,10 @@ export class GameUI {
     this.fsGlowPulseActive = false;
   }
 
-  /** Show tiered win notification banner. Pass the current bet so tiers are relative. */
+  // ================================================================
+  //  Win banner — angular panel with sparkle dots and animated text
+  // ================================================================
+
   showBigWinBanner(amount: number, bet = 1): void {
     const existing = this.container.getChildByName('winBanner');
     if (existing) this.container.removeChild(existing);
@@ -686,21 +970,48 @@ export class GameUI {
     const isBig   = amount >= bet * 10;
     const bannerH = isMega ? 160 : 120;
     const bannerY = GAME_HEIGHT * 0.28;
+    const angleW  = 30;
 
     const banner = new PIXI.Container();
     banner.name = 'winBanner';
 
+    // Angular panel background with angled ends
     const bg = new PIXI.Graphics();
     bg.beginFill(0x000000, isMega ? 0.85 : 0.72);
-    if (isMega) {
-      bg.lineStyle(3, 0xffd700, 1);
-      bg.drawRoundedRect(0, bannerY, GAME_WIDTH, bannerH, 16);
-    } else {
-      bg.drawRect(0, bannerY, GAME_WIDTH, bannerH);
-    }
+    if (isMega) bg.lineStyle(3, 0xffd700, 1);
+    bg.drawPolygon([
+      angleW,               bannerY,
+      GAME_WIDTH - angleW,  bannerY,
+      GAME_WIDTH,           bannerY + bannerH / 2,
+      GAME_WIDTH - angleW,  bannerY + bannerH,
+      angleW,               bannerY + bannerH,
+      0,                    bannerY + bannerH / 2,
+    ]);
     bg.endFill();
     banner.addChild(bg);
 
+    // Sparkle dots on both angled ends
+    const sparkleGfx = new PIXI.Graphics();
+    const sparklePositions = [
+      // Left end
+      { x: angleW * 0.5, y: bannerY + bannerH * 0.3 },
+      { x: angleW * 0.3, y: bannerY + bannerH * 0.5 },
+      { x: angleW * 0.5, y: bannerY + bannerH * 0.7 },
+      // Right end
+      { x: GAME_WIDTH - angleW * 0.5, y: bannerY + bannerH * 0.3 },
+      { x: GAME_WIDTH - angleW * 0.3, y: bannerY + bannerH * 0.5 },
+      { x: GAME_WIDTH - angleW * 0.5, y: bannerY + bannerH * 0.7 },
+    ];
+    (sparkleGfx as any).__sparklePositions = sparklePositions;
+    sparkleGfx.beginFill(0xffd700, 0.7);
+    for (const p of sparklePositions) {
+      sparkleGfx.drawCircle(p.x, p.y, 3);
+    }
+    sparkleGfx.endFill();
+    banner.addChild(sparkleGfx);
+    this.winBannerSparkleGfx = sparkleGfx;
+
+    // Tier label
     const tier = isMega ? '💎 MEGA WIN! 💎' : isBig ? '🏆 BIG WIN! 🏆' : '✨ VOCÊ GANHOU!';
     const tSz  = isMega ? 38 : isBig ? 32 : 26;
     const lbl  = new PIXI.Text(tier, {
@@ -711,12 +1022,20 @@ export class GameUI {
     lbl.y = bannerY + 12;
     banner.addChild(lbl);
 
+    // Win amount text — scale-up entry animation + gold drop shadow
     const amt = new PIXI.Text(`R$ ${amount.toFixed(2)}`, {
       ...TEXT_STYLE_WIN, fontSize: isMega ? 46 : isBig ? 38 : 30,
+      dropShadowColor: 0xffd700, dropShadowBlur: 12, dropShadowDistance: 2,
     } as Partial<PIXI.ITextStyle>);
-    amt.x = GAME_WIDTH / 2 - amt.width / 2;
+    amt.anchor.set(0.5, 0);
+    amt.x = GAME_WIDTH / 2;
     amt.y = bannerY + lbl.height + 14;
+    amt.scale.set(0.8); // start small, animate to 1.0
     banner.addChild(amt);
+
+    this.winBannerAmtText = amt;
+    this.winBannerEntryFrame = 0;
+    this.winBannerAnimating = true;
 
     this.container.addChild(banner);
 
@@ -724,6 +1043,9 @@ export class GameUI {
     setTimeout(() => {
       if (this.container.getChildByName('winBanner')) {
         this.container.removeChild(banner);
+        this.winBannerSparkleGfx = null;
+        this.winBannerAmtText = null;
+        this.winBannerAnimating = false;
       }
     }, ms);
   }

@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { width: 588px; height: 720px; overflow: hidden; background: #1a0033; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="c" width="588" height="720"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W = 588, H = 720;
+
+// ---- helpers ----
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+// ---- Background ----
+const bg = ctx.createRadialGradient(W/2, H/3, 0, W/2, H/2, W);
+bg.addColorStop(0, '#2d0057');
+bg.addColorStop(0.6, '#1a0033');
+bg.addColorStop(1, '#0d001a');
+ctx.fillStyle = bg;
+ctx.fillRect(0, 0, W, H);
+
+// Glow bar top
+ctx.fillStyle = 'rgba(102,0,204,0.6)';
+ctx.fillRect(0, 0, W, 4);
+
+// ---- Header panel ----
+ctx.fillStyle = 'rgba(10,0,32,0.92)';
+roundRect(0, 0, W, 108, 12);
+ctx.fill();
+ctx.strokeStyle = '#440088';
+ctx.lineWidth = 2;
+roundRect(0, 0, W, 108, 12);
+ctx.stroke();
+
+// Title
+ctx.textAlign = 'center';
+ctx.textBaseline = 'top';
+ctx.font = 'bold 22px Arial';
+ctx.fillStyle = '#ffd700';
+ctx.shadowColor = '#ff6b00';
+ctx.shadowBlur = 12;
+ctx.fillText('🎭  CARNAVAL SLOTS', W/2, 10);
+ctx.shadowBlur = 0;
+
+// Balance
+ctx.textAlign = 'left';
+ctx.font = 'bold 11px Arial';
+ctx.fillStyle = '#aaaaaa';
+ctx.fillText('SALDO', 20, 52);
+ctx.font = 'bold 19px Arial';
+ctx.fillStyle = '#ffd700';
+ctx.fillText('R$ 1,000.00', 20, 66);
+
+// Bet
+ctx.font = 'bold 11px Arial';
+ctx.fillStyle = '#aaaaaa';
+ctx.fillText('APOSTA', W/2 - 45, 52);
+ctx.font = 'bold 19px Arial';
+ctx.fillStyle = '#ffd700';
+ctx.fillText('R$ 1.00', W/2 - 45, 66);
+
+// Win
+ctx.font = 'bold 11px Arial';
+ctx.fillStyle = '#aaaaaa';
+ctx.fillText('GANHOS', W - 130, 52);
+ctx.font = 'bold 19px Arial';
+ctx.fillStyle = '#ffd700';
+ctx.fillText('R$ 0.00', W - 130, 66);
+
+// ---- Reel area panel ----
+const REEL_TOP = 120;
+const SYM_W = 110, SYM_H = 100, SYM_GAP = 6, SYM_STRIDE = 106;
+const REEL_GAP = 12, PAD = 4;
+const REEL_PANEL_W = 5 * SYM_W + 4 * REEL_GAP + PAD * 2; // 588
+const REEL_PANEL_H = 3 * SYM_STRIDE + SYM_GAP + PAD * 2; // 332
+
+ctx.fillStyle = 'rgba(10,0,32,0.96)';
+roundRect(0, REEL_TOP, REEL_PANEL_W, REEL_PANEL_H, 16);
+ctx.fill();
+ctx.strokeStyle = '#6600cc';
+ctx.lineWidth = 3;
+roundRect(0, REEL_TOP, REEL_PANEL_W, REEL_PANEL_H, 16);
+ctx.stroke();
+
+// Symbol data for 5 reels × 3 rows
+const symbols = [
+  // [id, label, color, textColor]
+  [0, '🪙',   '#c0a060', '#fff'],
+  [1, '🎵',   '#8b5a2b', '#ffd700'],
+  [2, '🎭',   '#9b2335', '#fff'],
+  [3, '🥁',   '#cc6600', '#fff'],
+  [4, '🪶',   '#006633', '#ffd700'],
+  [5, '🦜',   '#006699', '#fff'],
+  [6, '💃',   '#990066', '#ffd700'],
+  [7, 'WILD', '#cc0000', '#ffd700'],
+  [8, 'BÔNUS','#4400cc', '#ffd700'],
+];
+
+// Sample grid (what would appear idle)
+const grid = [
+  [2, 0, 4],
+  [5, 3, 1],
+  [7, 2, 6],
+  [1, 4, 3],
+  [6, 0, 5],
+];
+
+for (let reel = 0; reel < 5; reel++) {
+  for (let row = 0; row < 3; row++) {
+    const symId = grid[reel][row];
+    const [, label, color, textColor] = symbols[symId];
+    const x = PAD + reel * (SYM_W + REEL_GAP);
+    const y = REEL_TOP + PAD + row * SYM_STRIDE;
+
+    // Symbol background
+    ctx.fillStyle = color;
+    roundRect(x + 2, y + 2, SYM_W - 4, SYM_H - 4, 12);
+    ctx.fill();
+
+    // Border
+    ctx.strokeStyle = textColor;
+    ctx.lineWidth = 2.5;
+    roundRect(x + 2, y + 2, SYM_W - 4, SYM_H - 4, 12);
+    ctx.stroke();
+
+    // Symbol label
+    if (label.length <= 2) {
+      ctx.font = `${SYM_H * 0.42}px serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = textColor;
+      ctx.fillText(label, x + SYM_W / 2, y + SYM_H / 2 - 4);
+      // Name below
+      ctx.font = 'bold 10px Arial';
+      ctx.fillStyle = textColor;
+      ctx.fillText(symbols[symId][0] === 0 ? 'COIN' : ['BERIMBAU','MASK','DRUM','FEATHER','PARROT','DANCER'][symId - 1] || '?', x + SYM_W / 2, y + SYM_H - 13);
+    } else {
+      ctx.font = `bold ${SYM_H * 0.26}px Arial`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = textColor;
+      ctx.fillText(label, x + SYM_W / 2, y + SYM_H / 2);
+    }
+  }
+}
+
+// Payline 1 overlay (middle row highlight)
+ctx.strokeStyle = 'rgba(255,68,68,0.7)';
+ctx.lineWidth = 3;
+ctx.setLineDash([8, 4]);
+ctx.beginPath();
+for (let reel = 0; reel < 5; reel++) {
+  const x = PAD + reel * (SYM_W + REEL_GAP) + SYM_W / 2;
+  const y = REEL_TOP + PAD + 1 * SYM_STRIDE + SYM_H / 2;
+  reel === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+}
+ctx.stroke();
+ctx.setLineDash([]);
+
+// ---- Footer panel ----
+const FOOTER_Y = REEL_TOP + REEL_PANEL_H + 16;
+const FOOTER_H = H - FOOTER_Y - 8;
+
+ctx.fillStyle = 'rgba(10,0,32,0.92)';
+roundRect(0, FOOTER_Y, W, FOOTER_H, 12);
+ctx.fill();
+ctx.strokeStyle = '#440088';
+ctx.lineWidth = 2;
+roundRect(0, FOOTER_Y, W, FOOTER_H, 12);
+ctx.stroke();
+
+const centerY = FOOTER_Y + FOOTER_H / 2;
+
+// Bet − button
+ctx.fillStyle = 'rgba(68,0,136,0.85)';
+roundRect(W/2 - 140, centerY - 25, 50, 50, 10);
+ctx.fill();
+ctx.strokeStyle = '#8844cc';
+ctx.lineWidth = 2;
+roundRect(W/2 - 140, centerY - 25, 50, 50, 10);
+ctx.stroke();
+ctx.font = 'bold 22px Arial';
+ctx.fillStyle = '#fff';
+ctx.textAlign = 'center';
+ctx.textBaseline = 'middle';
+ctx.fillText('−', W/2 - 115, centerY);
+
+// Bet + button
+ctx.fillStyle = 'rgba(68,0,136,0.85)';
+roundRect(W/2 + 90, centerY - 25, 50, 50, 10);
+ctx.fill();
+ctx.strokeStyle = '#8844cc';
+ctx.lineWidth = 2;
+roundRect(W/2 + 90, centerY - 25, 50, 50, 10);
+ctx.stroke();
+ctx.font = 'bold 22px Arial';
+ctx.fillStyle = '#fff';
+ctx.textAlign = 'center';
+ctx.textBaseline = 'middle';
+ctx.fillText('+', W/2 + 115, centerY);
+
+// SPIN button (circle)
+const spinX = W/2, spinY = centerY;
+// Outer glow
+ctx.fillStyle = 'rgba(255,68,68,0.3)';
+ctx.beginPath();
+ctx.arc(spinX, spinY, 56, 0, Math.PI * 2);
+ctx.fill();
+// Main
+const spinGrad = ctx.createRadialGradient(spinX, spinY - 20, 5, spinX, spinY, 50);
+spinGrad.addColorStop(0, '#ff4444');
+spinGrad.addColorStop(1, '#880000');
+ctx.fillStyle = spinGrad;
+ctx.strokeStyle = '#ff4444';
+ctx.lineWidth = 3;
+ctx.beginPath();
+ctx.arc(spinX, spinY, 50, 0, Math.PI * 2);
+ctx.fill();
+ctx.stroke();
+// Inner ring
+ctx.strokeStyle = 'rgba(255,255,255,0.15)';
+ctx.lineWidth = 2;
+ctx.beginPath();
+ctx.arc(spinX, spinY, 40, 0, Math.PI * 2);
+ctx.stroke();
+// GIRAR text
+ctx.font = 'bold 22px Arial';
+ctx.fillStyle = '#fff';
+ctx.textAlign = 'center';
+ctx.textBaseline = 'middle';
+ctx.strokeStyle = '#000';
+ctx.lineWidth = 3;
+ctx.strokeText('GIRAR', spinX, spinY);
+ctx.fillText('GIRAR', spinX, spinY);
+
+// Mute button
+ctx.fillStyle = 'rgba(34,34,68,0.85)';
+roundRect(W - 56, centerY - 25, 50, 50, 10);
+ctx.fill();
+ctx.strokeStyle = '#8844cc';
+ctx.lineWidth = 2;
+roundRect(W - 56, centerY - 25, 50, 50, 10);
+ctx.stroke();
+ctx.font = '22px serif';
+ctx.fillStyle = '#fff';
+ctx.textAlign = 'center';
+ctx.textBaseline = 'middle';
+ctx.fillText('🔊', W - 31, centerY);
+
+// Payline count badge
+ctx.font = 'bold 11px Arial';
+ctx.fillStyle = '#aaa';
+ctx.textAlign = 'center';
+ctx.textBaseline = 'top';
+ctx.fillText('20 LINHAS | R$0.20 – R$50.00', W/2, FOOTER_Y + 6);
+
+// ---- decorative stars scattered ----
+ctx.fillStyle = 'rgba(255,255,255,0.4)';
+[[30,140],[560,200],[15,400],[572,350],[40,640],[555,620]].forEach(([sx,sy]) => {
+  ctx.font = '12px serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('✦', sx, sy);
+});
+</script>
+</body>
+</html>
